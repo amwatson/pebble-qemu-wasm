@@ -80,7 +80,15 @@ docker cp build-pebble-wasm:/build/qemu-system-arm.worker.js web/
 bash build.sh
 ```
 
-Overlays Pebble files into QEMU 10.0 source, configures with `--enable-sdl`, and builds with ninja. Output: `~/dev/qemu-10.0/build/qemu-system-arm`.
+Overlays Pebble files into QEMU 10.0 source, configures with `--enable-sdl`, and builds with ninja. By default it uses `../qemu-10.0` (relative to this repo) and outputs `../qemu-10.0/build/qemu-system-arm`.
+
+You can override the QEMU source path:
+
+```sh
+bash build.sh /path/to/qemu-10.0
+# or
+QEMU_SRC=/path/to/qemu-10.0 bash build.sh
+```
 
 Requires SDL2, glib, pixman, and other QEMU dependencies (`brew install sdl2 glib pixman`).
 

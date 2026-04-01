@@ -4,12 +4,18 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-QEMU_SRC="/Users/eric/dev/qemu-10.0"
+DEFAULT_QEMU_SRC="${SCRIPT_DIR}/../qemu-10.0"
+# QEMU source path resolution order:
+#   1) first positional arg
+#   2) QEMU_SRC env var
+#   3) default relative to this repository (../qemu-10.0)
+QEMU_SRC="${1:-${QEMU_SRC:-$DEFAULT_QEMU_SRC}}"
 BUILD_DIR="${QEMU_SRC}/build"
 VENV_DIR="${SCRIPT_DIR}/.venv"
 
 if [ ! -d "${QEMU_SRC}" ]; then
-    echo "Error: QEMU 10.0 source not found at ${QEMU_SRC}"
+    echo "Error: QEMU 10.0 source not found at ${QEMU_SRC}" >&2
+    echo "Hint: expected at ${SCRIPT_DIR}/../qemu-10.0, or pass a path (./build.sh /path/to/qemu-10.0), or set QEMU_SRC." >&2
     exit 1
 fi
 
