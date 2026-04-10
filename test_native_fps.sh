@@ -5,9 +5,10 @@
 
 set +e  # don't exit on grep returning no matches
 
-QEMU=/Users/eric/dev/qemu-10.0/build/qemu-system-arm
-MICRO=/Users/eric/dev/pebble-qemu-wasm/firmware/qemu_micro_flash.bin
-SPI=/Users/eric/dev/pebble-qemu-wasm/firmware/qemu_spi_flash.bin
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QEMU="${QEMU:-$HOME/dev/qemu-10.0/build/qemu-system-arm}"
+MICRO="${MICRO:-${SCRIPT_DIR}/firmware/qemu_micro_flash.bin}"
+SPI="${SPI:-${SCRIPT_DIR}/firmware/qemu_spi_flash.bin}"
 FPS_LOG=/tmp/qemu_native_fps.log
 MON_PORT=55777
 
@@ -17,7 +18,7 @@ sleep 1
 
 echo "=== Starting native QEMU ==="
 
-$QEMU \
+"$QEMU" \
   -machine pebble-snowy-emery-bb \
   -kernel "$MICRO" \
   -drive if=none,id=spi-flash,file="$SPI",format=raw \

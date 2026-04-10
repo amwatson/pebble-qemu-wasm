@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-QEMU_SRC="${QEMU_SRC:-/Users/eric/dev/qemu-10.1.0}"
+QEMU_SRC="${QEMU_SRC:-$HOME/dev/qemu-10.1.0}"
 DOCKER_IMAGE="qemu101-wasm-base"
 CONTAINER_NAME="build-pebble-wasm"
 WEB_DIR="${SCRIPT_DIR}/web"
