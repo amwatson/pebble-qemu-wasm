@@ -133,6 +133,39 @@
         }
         #btn-boot:active:not(:disabled) { transform: scale(0.97); }
         #btn-boot:disabled { opacity: 0.5; filter: grayscale(0.4); }
+        #sensor-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+            font-size: 13px;
+        }
+        #btn-sensors {
+            padding: 4px 12px;
+            background: #16213e;
+            color: #e0e0e0;
+            border: 1px solid #444;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: monospace;
+            font-size: 13px;
+        }
+        #btn-sensors:hover { border-color: #888; }
+        #btn-sensors.active {
+            background: #0f3460;
+            border-color: #4cc9f0;
+            color: #4cc9f0;
+        }
+        #sensor-status {
+            font-size: 12px;
+            color: #888;
+        }
+        #sensor-status.live { color: #4cc9f0; }
+        #sensor-vals {
+            font-size: 11px;
+            color: #666;
+            margin-left: 4px;
+        }
         @media (max-width: 640px) {
             body { padding: 12px 8px; }
             h1 { font-size: 16px; }
@@ -172,6 +205,12 @@
         <button id="btn-down" title="Down (Arrow Down)">Down</button>
     </div>
     <div class="key-hint">Keys: Left=Back, Up/Down=Navigate, Right=Select</div>
+
+    <div id="sensor-bar">
+        <button id="btn-sensors">Sensors</button>
+        <span id="sensor-status">off</span>
+        <span id="sensor-vals"></span>
+    </div>
 
     <div id="console-wrapper">
         <h3>Serial Console</h3>
@@ -713,6 +752,195 @@
                 el.classList.remove('pressed');
                 updateButtons(bit, false);
             });
+        });
+
+        // ================================================================
+        // Sensor forwarding (DeviceMotion/DeviceOrientation → QEMU)
+        // Mirrors the CloudPebble qemu-sensors.html approach, but without
+        // a pairing server: sensors come from the same device viewing this page.
+        // ================================================================
+        var sensorActive = false;
+        var sensorAddrs = null;
+
+        // Resolve shared-memory addresses exported from the WASM module.
+        // Call once runtimeReady is true.
+        function initSensorAddrs() {
+            if (sensorAddrs) return true;
+            if (!runtimeReady) return false;
+            if (!Module._pebble_sensor_seq_addr) return false;
+            sensorAddrs = {
+                ax:  Module._pebble_sensor_accel_x_addr()      >> 2,
+                ay:  Module._pebble_sensor_accel_y_addr()       >> 2,
+                az:  Module._pebble_sensor_accel_z_addr()       >> 2,
+                h:   Module._pebble_sensor_compass_heading_addr() >> 2,
+                c:   Module._pebble_sensor_compass_calib_addr() >> 2,
+                seq: Module._pebble_sensor_seq_addr()           >> 2,
+            };
+            return true;
+        }
+
+        // Push sensor values into the WASM shared buffer and bump the
+        // sequence counter so the QEMU-thread timer picks them up.
+        var lastSensorSeq = 0;
+        function writeSensors(ax, ay, az, heading, calib) {
+            if (!initSensorAddrs()) return;
+            var i32 = Module.HEAP32;
+            Atomics.store(i32, sensorAddrs.ax, ax | 0);
+            Atomics.store(i32, sensorAddrs.ay, ay | 0);
+            Atomics.store(i32, sensorAddrs.az, az | 0);
+            Atomics.store(i32, sensorAddrs.h,  heading | 0);
+            Atomics.store(i32, sensorAddrs.c,  calib | 0);
+            lastSensorSeq = (lastSensorSeq + 1) | 0;
+            Atomics.store(i32, sensorAddrs.seq, lastSensorSeq);
+        }
+
+        var sensorStatusEl = document.getElementById('sensor-status');
+        var sensorValsEl   = document.getElementById('sensor-vals');
+
+        var accelMg   = [0, 0, -1000]; // current accel in mg (x, y, z)
+        var compassDeg = null;          // current compass heading in degrees
+        var compassCalib = 0;
+
+        function updateSensorUI() {
+            var ax = accelMg[0].toFixed(0);
+            var ay = accelMg[1].toFixed(0);
+            var az = accelMg[2].toFixed(0);
+            var hStr = compassDeg !== null ? Math.round(compassDeg) + '°' : '--';
+            sensorValsEl.textContent =
+                'accel ' + ax + ',' + ay + ',' + az + ' mg  heading ' + hStr;
+        }
+
+        var isAndroid = /Android/i.test(navigator.userAgent);
+        var lastAccelMs = 0;
+        var lastCompassMs = 0;
+
+        function onDeviceMotion(e) {
+            var now = Date.now();
+            if (now - lastAccelMs < 50) return; // cap at 20 Hz
+            lastAccelMs = now;
+
+            var a = e.accelerationIncludingGravity;
+            if (!a || a.x === null || a.y === null || a.z === null) return;
+
+            var x = a.x, y = a.y, z = a.z;
+            // Android reports values with opposite sign vs iOS
+            if (isAndroid) { x = -x; y = -y; z = -z; }
+
+            // m/s² → mg:  1 g = 9.81 m/s² = 1000 mg
+            accelMg[0] = Math.round(x * 1000 / 9.81);
+            accelMg[1] = Math.round(y * 1000 / 9.81);
+            accelMg[2] = Math.round(z * 1000 / 9.81);
+
+            writeSensors(accelMg[0], accelMg[1], accelMg[2],
+                         degreesToTrig(compassDeg), compassCalib);
+            updateSensorUI();
+        }
+
+        function onDeviceOrientation(e) {
+            var now = Date.now();
+            if (now - lastCompassMs < 100) return; // cap at 10 Hz
+
+            var heading;
+            if (e.webkitCompassHeading !== undefined && e.webkitCompassHeading !== null) {
+                heading = e.webkitCompassHeading; // iOS: clockwise from magnetic north
+            } else if (e.alpha !== null) {
+                heading = (360 - e.alpha) % 360;  // Android: convert to CW from north
+            } else {
+                return;
+            }
+            if (isNaN(heading)) return;
+
+            lastCompassMs = now;
+            compassDeg = heading;
+            compassCalib = 2; // report as calibrated once we have data
+
+            writeSensors(accelMg[0], accelMg[1], accelMg[2],
+                         degreesToTrig(compassDeg), compassCalib);
+            updateSensorUI();
+        }
+
+        // Convert compass degrees (CW from north, 0-360) to Pebble TRIG_MAX_ANGLE
+        // units (0x10000 = 360°, CCW convention — same formula as CloudPebble).
+        function degreesToTrig(deg) {
+            if (deg === null) return 0;
+            return ((65536 - Math.round(deg * 182.044)) | 0) & 0xFFFF;
+        }
+
+        function attachSensorHandlers() {
+            window.addEventListener('devicemotion',      onDeviceMotion);
+            window.addEventListener('deviceorientation', onDeviceOrientation);
+            sensorActive = true;
+            sensorStatusEl.textContent = 'live';
+            sensorStatusEl.classList.add('live');
+            document.getElementById('btn-sensors').classList.add('active');
+            log('[sensors] forwarding device motion + orientation to QEMU');
+        }
+
+        function detachSensorHandlers() {
+            window.removeEventListener('devicemotion',      onDeviceMotion);
+            window.removeEventListener('deviceorientation', onDeviceOrientation);
+            sensorActive = false;
+            compassCalib = 0;
+            compassDeg = null;
+            sensorStatusEl.textContent = 'off';
+            sensorStatusEl.classList.remove('live');
+            sensorValsEl.textContent = '';
+            document.getElementById('btn-sensors').classList.remove('active');
+            log('[sensors] stopped');
+        }
+
+        function showSensorBlocked(reason) {
+            sensorStatusEl.textContent = reason;
+            sensorStatusEl.classList.remove('live');
+            log('[sensors] blocked: ' + reason);
+        }
+
+        function requestSensorPermissions() {
+            var needMotion      = typeof DeviceMotionEvent !== 'undefined' &&
+                                  typeof DeviceMotionEvent.requestPermission === 'function';
+            var needOrientation = typeof DeviceOrientationEvent !== 'undefined' &&
+                                  typeof DeviceOrientationEvent.requestPermission === 'function';
+
+            if (!needMotion && !needOrientation) {
+                // No permission API (Android, desktop) — just attach handlers directly
+                attachSensorHandlers();
+                return;
+            }
+
+            // iOS 13+: must request sequentially (each needs a user-gesture chain)
+            var chain = Promise.resolve();
+            var results = [];
+            if (needMotion) {
+                chain = chain.then(function() {
+                    return DeviceMotionEvent.requestPermission();
+                }).then(function(r) { results.push(r); });
+            }
+            if (needOrientation) {
+                chain = chain.then(function() {
+                    return DeviceOrientationEvent.requestPermission();
+                }).then(function(r) { results.push(r); });
+            }
+            chain.then(function() {
+                var allGranted = results.every(function(r) { return r === 'granted'; });
+                if (allGranted) {
+                    attachSensorHandlers();
+                } else {
+                    showSensorBlocked('permission denied');
+                }
+            }).catch(function(err) {
+                var secure = window.isSecureContext ||
+                             location.protocol === 'https:' ||
+                             location.hostname === 'localhost';
+                showSensorBlocked(secure ? 'permission denied' : 'needs HTTPS');
+            });
+        }
+
+        document.getElementById('btn-sensors').addEventListener('click', function() {
+            if (sensorActive) {
+                detachSensorHandlers();
+            } else {
+                requestSensorPermissions();
+            }
         });
     </script>
 </body>

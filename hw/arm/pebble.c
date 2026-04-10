@@ -250,6 +250,86 @@ EMSCRIPTEN_KEEPALIVE void pebble_set_buttons(uint32_t state)
     __atomic_store_n(&pebble_wasm_button_state, state, __ATOMIC_SEQ_CST);
 }
 
+/* ---- Sensor injection (accel + compass) ----
+ * JavaScript writes sensor values via Atomics.store() into these shared
+ * int32 variables, then bumps s_wasm_sensor_seq.  The polling timer below
+ * detects the bump, builds FEED/BEEF packets, and calls
+ * pebble_control_inject_bytes() on the QEMU thread.
+ *
+ * Accel units : mg (milligravity).  1 g ≈ 1000 mg.  Range ±2000 typical.
+ * Compass     : TRIG_MAX_ANGLE units.  0x10000 (65536) = 360°, CCW.
+ *               JavaScript pre-converts degrees → trig units before storing.
+ * Calib       : 0 = uncalibrated, 1-3 = calibrated (2 is "calibrated").
+ */
+static int32_t  s_wasm_accel_x          = 0;
+static int32_t  s_wasm_accel_y          = 0;
+static int32_t  s_wasm_accel_z          = -1000; /* 1 g downward at rest */
+static int32_t  s_wasm_compass_heading  = 0;
+static int32_t  s_wasm_compass_calib    = 0;
+static uint32_t s_wasm_sensor_seq       = 0;
+static uint32_t s_wasm_sensor_seq_last  = (uint32_t)-1;
+static QEMUTimer *s_wasm_sensor_timer;
+
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_accel_x_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_accel_x; }
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_accel_y_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_accel_y; }
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_accel_z_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_accel_z; }
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_compass_heading_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_compass_heading; }
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_compass_calib_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_compass_calib; }
+EMSCRIPTEN_KEEPALIVE uint32_t pebble_sensor_seq_addr(void)
+    { return (uint32_t)(uintptr_t)&s_wasm_sensor_seq; }
+
+static void pebble_wasm_sensor_poll(void *opaque)
+{
+    uint32_t seq = __atomic_load_n(&s_wasm_sensor_seq, __ATOMIC_SEQ_CST);
+    if (seq != s_wasm_sensor_seq_last && s_pebble_control) {
+        s_wasm_sensor_seq_last = seq;
+
+        int32_t ax = __atomic_load_n(&s_wasm_accel_x, __ATOMIC_SEQ_CST);
+        int32_t ay = __atomic_load_n(&s_wasm_accel_y, __ATOMIC_SEQ_CST);
+        int32_t az = __atomic_load_n(&s_wasm_accel_z, __ATOMIC_SEQ_CST);
+
+        /* Accel packet: FEED(2) + proto6(2) + len7(2) + num_samples(1)
+         *               + x(2) + y(2) + z(2) + BEEF(2) = 15 bytes */
+        uint8_t accel_pkt[15];
+        accel_pkt[0] = 0xFE; accel_pkt[1] = 0xED;
+        accel_pkt[2] = 0x00; accel_pkt[3] = 0x06; /* QemuProtocol_Accel */
+        accel_pkt[4] = 0x00; accel_pkt[5] = 0x07; /* data len = 7 */
+        accel_pkt[6] = 1;                          /* num_samples */
+        int16_t sx = (int16_t)ax, sy = (int16_t)ay, sz = (int16_t)az;
+        accel_pkt[7]  = (sx >> 8) & 0xFF; accel_pkt[8]  = sx & 0xFF;
+        accel_pkt[9]  = (sy >> 8) & 0xFF; accel_pkt[10] = sy & 0xFF;
+        accel_pkt[11] = (sz >> 8) & 0xFF; accel_pkt[12] = sz & 0xFF;
+        accel_pkt[13] = 0xBE; accel_pkt[14] = 0xEF;
+        pebble_control_inject_bytes(s_pebble_control, accel_pkt, sizeof(accel_pkt));
+
+        int32_t heading = __atomic_load_n(&s_wasm_compass_heading, __ATOMIC_SEQ_CST);
+        int32_t calib   = __atomic_load_n(&s_wasm_compass_calib,   __ATOMIC_SEQ_CST);
+
+        /* Compass packet: FEED(2) + proto4(2) + len5(2) + heading(4)
+         *                 + calib(1) + BEEF(2) = 13 bytes */
+        uint8_t compass_pkt[13];
+        compass_pkt[0] = 0xFE; compass_pkt[1] = 0xED;
+        compass_pkt[2] = 0x00; compass_pkt[3] = 0x04; /* QemuProtocol_Compass */
+        compass_pkt[4] = 0x00; compass_pkt[5] = 0x05; /* data len = 5 */
+        uint32_t h = (uint32_t)heading;
+        compass_pkt[6]  = (h >> 24) & 0xFF;
+        compass_pkt[7]  = (h >> 16) & 0xFF;
+        compass_pkt[8]  = (h >>  8) & 0xFF;
+        compass_pkt[9]  =  h        & 0xFF;
+        compass_pkt[10] = (uint8_t)calib;
+        compass_pkt[11] = 0xBE; compass_pkt[12] = 0xEF;
+        pebble_control_inject_bytes(s_pebble_control, compass_pkt, sizeof(compass_pkt));
+    }
+
+    timer_mod(s_wasm_sensor_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50); /* 20 Hz */
+}
+
 static void pebble_wasm_button_poll(void *opaque)
 {
     uint32_t state = __atomic_load_n(&pebble_wasm_button_state, __ATOMIC_SEQ_CST);
@@ -310,6 +390,11 @@ void pebble_init_buttons(Stm32Gpio *gpio[], const PblButtonMap *map)
                                              pebble_wasm_button_poll, NULL);
     timer_mod(pebble_wasm_button_timer,
               qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 100);
+    /* Start polling timer for WASM sensor input (accel + compass) */
+    s_wasm_sensor_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                       pebble_wasm_sensor_poll, NULL);
+    timer_mod(s_wasm_sensor_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 500);
 #endif
 }
 

@@ -385,6 +385,18 @@ static void pebble_control_receive(void *opaque, const uint8_t *buf, int size)
 
 
 // -----------------------------------------------------------------------------------
+/* Inject bytes directly from an in-process caller (e.g. WASM sensor timer).
+ * Must be called from the QEMU main loop thread. */
+void pebble_control_inject_bytes(PebbleControl *s, const uint8_t *data, int len)
+{
+    if (!s || len <= 0) {
+        return;
+    }
+    pebble_control_receive(s, data, len);
+}
+
+
+// -----------------------------------------------------------------------------------
 // Drop the first N bytes out of the beginning of the send buffer
 static void pebble_control_consume_send_bytes(PebbleControl *s, uint32_t n)
 {

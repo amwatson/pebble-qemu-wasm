@@ -14,4 +14,8 @@ PebbleControl *pebble_control_create(Chardev *chr, Stm32Uart *uart);
 
 void pebble_control_send_vibe_notification(PebbleControl *s, bool on);
 
+/* Inject raw bytes directly into the control channel from in-process code
+ * (e.g. a WASM sensor-polling timer running on the QEMU thread). */
+void pebble_control_inject_bytes(PebbleControl *s, const uint8_t *data, int len);
+
 #endif /* PEBBLE_CONTROL_H */
