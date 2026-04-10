@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-QEMU_SRC="/Users/eric/dev/qemu-10.0"
+QEMU_SRC="${QEMU_SRC:-$HOME/dev/qemu-10.0}"
 BUILD_DIR="${QEMU_SRC}/build"
 VENV_DIR="${SCRIPT_DIR}/.venv"
 
